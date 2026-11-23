@@ -76,7 +76,7 @@ static int    CIMISIndexMonthly = 0;
 
 static int    CIMISAvailability = 1; // 1 AM. Spatial eto is available later
 static int    CIMISPriority = 9;
-static char   CIMISState[2] = "u";
+static char   CIMISState[2] = "u";  // Deprecated.
 static char   CIMISError[256] = "";
 static time_t CIMISUpdate = 0;
 static time_t CIMISReceived = 0;
@@ -136,10 +136,11 @@ static const char *housecimis_status (const char *method, const char *uri,
     echttp_json_add_string (context, container, "name", CIMISStationName);
     echttp_json_add_string (context, container, "type", CIMISIndexType);
     echttp_json_add_string (context, container, "origin", CIMISUrl);
-    echttp_json_add_string (context, container, "state", CIMISState);
+    echttp_json_add_string (context, container, "state", CIMISState); // Deprecated
     if (CIMISError[0]) {
         echttp_json_add_string (context, container, "error", CIMISError);
-    } else {
+    }
+    if (CIMISReceived > time(0) - 432000) { // Keep the index up to 5 days.
        echttp_json_add_integer (context, container, "index", *CIMISIndex);
        echttp_json_add_integer (context, container, "received", (long)CIMISReceived);
        echttp_json_add_integer (context, container, "updated", (long)CIMISUpdate);
@@ -155,6 +156,16 @@ static const char *housecimis_status (const char *method, const char *uri,
     }
     echttp_content_type_json ();
     return buffer;
+}
+
+static const char *housecimis_refresh (const char *method, const char *uri,
+                                       const char *data, int length) {
+
+    // Reset counters and timestamps to force new queries.
+    CIMISQueried = 0;
+    TodayRequestCount = 0;
+
+    return housecimis_status (method, uri, data, length);
 }
 
 static const char *housecimis_set (const char *method, const char *uri,
@@ -316,14 +327,17 @@ static void housecimis_background (int fd, int mode) {
     houselog_sensor_background (now);
     houselocation_background (now);
 
-    if (CIMISQueried) {
-        if (now < CIMISQueried + 300) return; // Do not retry too often.
-    } else if (TodayRequestCount > MAX_CIMIS_REQUEST_PER_DAY / 3) {
-        if (now < LastCall + 600) return; // Recurring error: is it too early?
-    } else {
-        if (now < LastCall + 10) return; // Limit CPU usage.
-    }
+    if (now < LastCall + 10) return; // Limit CPU usage.
     LastCall = now;
+
+    if (CIMISQueried) {
+        // Note that CIMISQueried is only reset on success:
+        // the conditions below are used in case of a repeated error.
+        // Use an incremental backoff method for retry.
+        int acceleration = TodayRequestCount / 4;
+        int delay = 300 * TodayRequestCount * (1 + acceleration);
+        if (now < CIMISQueried + delay) return; // Do not retry too often.
+    }
 
     // There is no point getting the eto more than once a day.
     // This should also protect against running a query too early.
@@ -521,6 +535,7 @@ int main (int argc, const char **argv) {
 
     echttp_route_uri ("/cimis/set", housecimis_set);
     echttp_route_uri ("/cimis/status", housecimis_status);
+    echttp_route_uri ("/cimis/refresh", housecimis_refresh);
     echttp_static_route ("/", "/usr/local/share/house/public");
     echttp_background (&housecimis_background);
     echttp_loop();

@@ -68,7 +68,10 @@ The HouseCIMIS service accepts the `/cmis/status` HTTP URL and returns the water
 
 The timestamp field represents the time of the request, the host field represents the name of the server hosting this micro-service.
 
-The origin field represent the URL used to obtain the index. The state field is either 'u' (not yet initialized), 'f' (failed to access the CIMIS web site), 'e' (malformed JSON data received) or 'a' (active). Except when active, an error field provides a description of the error.
+The origin field represent the URL used to obtain the index.
+
+> [!NOTE]
+> The state field is deprecated. Do not use. If the `received` field is present, the index is available.
 
 The `index` field is a percentage (which can be above 100), the `received` field indicate when this index was obtained, and the `updated` field indicates an estimated time when the CIMIS site calculated the latest daily Et0 (basically, on the next day).
 

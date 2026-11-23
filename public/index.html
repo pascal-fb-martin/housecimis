@@ -36,9 +36,15 @@ function indexUpdate (response) {
         document.getElementById('et0Reference').innerHTML =
             response.waterindex.status.et0Reference;
     } else {
-        document.getElementById('indexvalue').innerHTML =
-            response.waterindex.status.error;
         setTimeout (indexInfo, 3000); // Faster update when no index available.
+    }
+    if (response.waterindex.status.error) {
+        document.getElementById('error').innerHTML =
+            response.waterindex.status.error;
+    } else if (response.waterindex.status.received) {
+        document.getElementById('error').innerHTML = 'OK';
+    } else {
+        document.getElementById('error').innerHTML = 'Not Ready';
     }
 }
 
@@ -57,6 +63,7 @@ function indexInfo () {indexGet ("/cimis/status");}
 function selectDaily () {indexGet("/cimis/set?index=daily");}
 function selectWeekly () {indexGet("/cimis/set?index=weekly");}
 function selectMonthly () {indexGet("/cimis/set?index=monthly");}
+function refreshCimis () {indexGet("/cimis/refresh");}
 
 window.onload = function() {
    indexInfo();
@@ -83,6 +90,8 @@ window.onload = function() {
    <tr><td colspan="2"><span class="housetitle">Watering Index</span></td></tr>
    <tr><td>Name:</td>
    <td><span class="housedata" id="indexname"></span></td></tr>
+   <tr><td>Status:</td>
+   <td><span class="housedata" id="error"></span></td></tr>
    <tr><td>Type:</td>
    <td><span class="housedata" id="indextype"></span></td></tr>
    <tr><td>Index:</td>
@@ -105,6 +114,7 @@ window.onload = function() {
    <tr><td><button class="housepanelbutton" onclick="selectDaily()">Use Daily Index</button></td></tr>
    <tr><td><button class="housepanelbutton" onclick="selectWeekly()">Use Weekly Index</button></td></tr>
    <tr><td><button class="housepanelbutton" onclick="selectMonthly()">Use Monthly Index</button></td></tr>
+   <tr><td><button class="housepanelbutton" onclick="refreshCimis()">Refresh</button></td></tr>
    </table>
    </article>
    </main>
