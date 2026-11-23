@@ -51,7 +51,7 @@ Module.symvers
 Mkfile.old
 dkms.conf
 
- House naming conventions
+# House naming conventions
 build
 donotcommit
 housecimis

@@ -76,7 +76,6 @@ static int    CIMISIndexMonthly = 0;
 
 static int    CIMISAvailability = 1; // 1 AM. Spatial eto is available later
 static int    CIMISPriority = 9;
-static char   CIMISState[2] = "u";  // Deprecated.
 static char   CIMISError[256] = "";
 static time_t CIMISUpdate = 0;
 static time_t CIMISReceived = 0;
@@ -136,7 +135,6 @@ static const char *housecimis_status (const char *method, const char *uri,
     echttp_json_add_string (context, container, "name", CIMISStationName);
     echttp_json_add_string (context, container, "type", CIMISIndexType);
     echttp_json_add_string (context, container, "origin", CIMISUrl);
-    echttp_json_add_string (context, container, "state", CIMISState); // Deprecated
     if (CIMISError[0]) {
         echttp_json_add_string (context, container, "error", CIMISError);
     }
@@ -193,7 +191,6 @@ static void housecimis_response
         return;
     }
 
-    CIMISState[0] = 'e'; // Assume error.
     if (!ECHTTP_SUCCESS(status)) {
         snprintf (CIMISError, sizeof(CIMISError), "HTTP %d (%s) ON %s%s",
                   status, echttp_reason(), CIMISUrl, (const char *)origin);
@@ -289,7 +286,10 @@ static void housecimis_response
     }
     CIMISIndexMonthly = (100 * AccumulatedEt0Monthly) / (31 * Et0ReferenceDaily);
 
-    CIMISState[0] = 'a'; // No error found.
+    if (CIMISError[0]) { // This clears a previous error
+        houselog_trace (HOUSE_INFO, CIMISStationName,
+                        "HTTP %d %s", status, echttp_reason());
+    }
     CIMISError[0] = 0;
     CIMISUpdate = now - (local.tm_hour * 3600)
                       - (local.tm_min * 60)
@@ -416,7 +416,6 @@ static void housecimis_background (int fd, int mode) {
     if (error) {
         snprintf (CIMISError, sizeof(CIMISError),
                   "HTTP CONNECTION ERROR: %s", error);
-        CIMISState[0] = 'f';
         houselog_trace (HOUSE_FAILURE, CIMISStationName, "%s", CIMISError);
         return;
     }
