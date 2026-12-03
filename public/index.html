@@ -35,6 +35,11 @@ function indexUpdate (response) {
             response.waterindex.status.et0;
         document.getElementById('et0Reference').innerHTML =
             response.waterindex.status.et0Reference;
+        if (response.waterindex.status.rain === undefined)
+            document.getElementById('rain').innerHTML = '(not provided)';
+        else
+            document.getElementById('rain').innerHTML =
+                response.waterindex.status.rain;
     } else {
         setTimeout (indexInfo, 3000); // Faster update when no index available.
     }
@@ -106,6 +111,8 @@ window.onload = function() {
    <td><span class="housedata" id="et0"></span></td></tr>
    <tr><td>Et0 Reference:</td>
    <td><span class="housedata" id="et0Reference"></span></td></tr>
+   <tr><td>Rain (1/100 inch):</td>
+   <td><span class="housedata" id="rain"></span></td></tr>
    </table>
    </div>
    </td></tr>

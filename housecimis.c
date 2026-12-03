@@ -16,6 +16,36 @@
  * along with this program; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA  02110-1301, USA.
+ *
+ * housecimis.c - Calculate a watering index from the CIMIS ETo data.
+ *
+ * This application periodically queries the California Irrigation Management
+ * Information System (CIMIS) web site for irrigation data.
+ *
+ * Two items are queried: the daily ET0 ("eto") and the daily precipitation.
+ * The ET0 represents water losses, the precipitation represents water gains.
+ *
+ * Note: the geospatial interface does not provide precipitation data,
+ * so the logic detailed below only applies to the station API (for now).
+ *
+ * One issue is that not all precipitation represent gains: light rains
+ * evaporate quickly before penetrating the soil, while heavy rains cause
+ * runoffs (not all water penetrate the soil). There is no perfect formulas:
+ * the effective rain depends on many parameters (type of soil, slope, etc.).
+ *
+ * This application uses a tiered approach derived from texasset.tamu.edu:
+ * - Rain amount below 0.1 in: contributes 0.
+ * - Rain amount between 0.1 in and 1 in: contributes fully.
+ * - Rain amount between 1 in and 2 in: contributes 2/3.
+ * - Rain amount between 2 in and 3 in: contributes 1/3.
+ * - Rain amount above 3 in: contributes 0.
+ *
+ * For example:
+ * - rain 0.05 in: effective rain is 0.
+ * - rain 0.7 in: effective rain is 0.7 - 0.1 = 0.6 in.
+ * - rain 1.5 in: effective rain is 2/3 * 0.5 + 1 - 0.1 = 0.3 + 0.9 = 1.2 in.
+ * - rain 2.5 in: effective rain is 1/3 * 0.5 + 2/3 * 1 + 1 - 0.1 = 1.73 in.
+ * - rain above 3 in: effective rain is 1/3 * 1 + 2/3 * 1 + 1 - 0.1 = 1.9 in.
  */
 
 #include <fcntl.h>
@@ -67,8 +97,23 @@ static int    AccumulatedEt0Monthly = 0;
 
 static int   *Et0Accumulated = 0;
 
-static int    Et0Weekly[7] = {0};
-static int    Et0Monthly[32] = {0};
+static int    RainPresent = 0;
+static int    RainDaily = 0;
+static int    AccumulatedRainWeekly = 0;
+static int    AccumulatedRainMonthly = 0;
+
+static int   *RainAccumulated = 0;
+
+struct CimisHistory {
+   int et0;
+   int rain;
+   int loss;
+};
+
+static struct CimisHistory NoHistory = {0, 0, 0};
+
+static struct CimisHistory Weekly[7];
+static struct CimisHistory Monthly[32];
 
 static int    CIMISIndexDaily = 0;
 static int    CIMISIndexWeekly = 0;
@@ -91,6 +136,7 @@ static const char CIMISStationEndPoint[] = "/StationWeb/GetDataByStationNumber";
 static const char CIMISSpatialEndPoint[] = "/SpatialWeb/GetDataBySpatialCoordinates";
 
 static const char CIMISEt0Path[] = ".Data.Providers[0].Records[0].DayAsceEto.Value";
+static const char CIMISPrecipPath[] = ".Data.Providers[0].Records[0].DayPrecip.Value";
 
 static const char *CIMISIndexType = "Weekly";
 static int   *CIMISIndex = &CIMISIndexWeekly;
@@ -101,16 +147,19 @@ static void housecimis_select_index (const char *value) {
         CIMISIndex = &CIMISIndexDaily;
         Et0Reference = &Et0ReferenceDaily;
         Et0Accumulated = &Et0Daily;
+        RainAccumulated = &RainDaily;
     } else if (!strcasecmp ("weekly", value)) {
         CIMISIndexType = "Weekly";
         CIMISIndex = &CIMISIndexWeekly;
         Et0Reference = &Et0ReferenceWeekly;
         Et0Accumulated = &AccumulatedEt0Weekly;
+        RainAccumulated = &AccumulatedRainWeekly;
     } else if (!strcasecmp ("monthly", value)) {
         CIMISIndexType = "Monthly";
         CIMISIndex = &CIMISIndexMonthly;
         Et0Reference = &Et0ReferenceMonthly;
         Et0Accumulated = &AccumulatedEt0Monthly;
+        RainAccumulated = &AccumulatedRainMonthly;
     }
 }
 
@@ -145,6 +194,8 @@ static const char *housecimis_status (const char *method, const char *uri,
        echttp_json_add_integer (context, container, "priority", (long)CIMISPriority);
        echttp_json_add_integer (context, container, "et0", (long)(*Et0Accumulated));
        echttp_json_add_integer (context, container, "et0Reference", (long)(*Et0Reference));
+       if (RainPresent)
+           echttp_json_add_integer (context, container, "rain", (long)(*RainAccumulated));
     }
 
     const char *error = echttp_json_export (context, buffer, sizeof(buffer));
@@ -175,15 +226,33 @@ static const char *housecimis_set (const char *method, const char *uri,
     return housecimis_status (method, uri, data, length);
 }
 
-static int housecimis_convert_et0 (const char *input) {
+static int housecimis_convert (const char *input) {
     return lrint(atof(input) * 100);
+}
+
+static int housecimis_effective (int precipitation) {
+
+    int effective = 0;
+    if (precipitation > 300) precipitation = 300;
+    if (precipitation > 200) {
+        effective += (precipitation - 200) / 3;
+        precipitation = 200;
+    }
+    if (precipitation > 100) {
+        effective += ((precipitation - 100) * 2) / 3;
+        precipitation = 100;
+    }
+    if (precipitation > 10)
+        effective += (precipitation - 10);
+    return effective;
 }
 
 static void housecimis_response
                 (void *origin, int status, char *data, int length) {
 
     ParserToken tokens[100];
-    int  count = 100;
+    int count = 100;
+    int i;
 
     status = echttp_redirected("GET");
     if (!status) {
@@ -251,40 +320,84 @@ static void housecimis_response
         houselog_trace (HOUSE_FAILURE, CIMISStationName, "%s", CIMISError);
         return;
     }
-    Et0Daily = housecimis_convert_et0 (tokens[index].value.string);
+    Et0Daily = housecimis_convert (tokens[index].value.string);
 
-    // Record this new Et0 and then calculate our three indexes.
+    index = echttp_json_search (tokens, CIMISPrecipPath);
+    if (index <= 0) {
+        DEBUG ("No precipitation data\n");
+        RainDaily = 0;
+    } else {
+        RainPresent = 1;
+        RainDaily = housecimis_convert (tokens[index].value.string);
+    }
+
+    int effective = housecimis_effective (RainDaily);
+    int loss = Et0Daily - effective;
+
+    // When starting up, this will need to fetch the whole month and
+    // then recover a real history. For now, assume yesterday's numbers.
+    static int Initialized = 0;
+    if (!Initialized) {
+        for (i = 0; i < 7; ++i) {
+            Weekly[i].et0 = Et0Daily;
+            Weekly[i].rain = RainDaily;
+            Weekly[i].loss = loss;
+        }
+        for (i = 1; i < 32; ++i) {
+            Monthly[i].et0 = Et0Daily;
+            Monthly[i].rain = RainDaily;
+            Monthly[i].loss = loss;
+        }
+        Initialized = 1;
+    }
+
+    // Record this new data and then calculate our three indexes.
     //
     time_t now = time(0);
     struct tm local = *localtime (&now);
 
-    Et0Weekly[local.tm_wday] = Et0Daily;
-    Et0Monthly[local.tm_mday] = Et0Daily;
+    Weekly[local.tm_wday].et0 = Et0Daily;
+    Weekly[local.tm_wday].rain = RainDaily;
+    Weekly[local.tm_wday].loss = loss;
 
-    static int Et0LastMonth = 32;
-    if (local.tm_mday < Et0LastMonth) Et0Monthly[31] = 0; // New month.
-    Et0LastMonth = local.tm_mday;
+    Monthly[local.tm_mday].et0 = Et0Daily;
+    Monthly[local.tm_mday].rain = RainDaily;
+    Monthly[local.tm_mday].loss = loss;
 
-    CIMISIndexDaily = (100 * Et0Daily) / Et0ReferenceDaily;
-
-    int i;
-    AccumulatedEt0Weekly = 0;
-    for (i = 0; i < 7; ++i) {
-        if (Et0Weekly[i] > 0)
-            AccumulatedEt0Weekly += Et0Weekly[i];
-        else
-            AccumulatedEt0Weekly += Et0Daily; // Semi-decent default.
+    // Some months have less than 31 days: when a new month starts, make sure
+    // to reset whatever days might be missing for the upcoming month.
+    static int ThisMonthLastDay = 31;
+    static int LastMonthLastDay = 31;
+    if (local.tm_mday < ThisMonthLastDay) {
+       for (i = 31; i > ThisMonthLastDay; --i) Monthly[i] = NoHistory;
+       LastMonthLastDay = ThisMonthLastDay;
     }
-    CIMISIndexWeekly = (100 * AccumulatedEt0Weekly) / (7 * Et0ReferenceDaily);
+    ThisMonthLastDay = local.tm_mday;
+
+    CIMISIndexDaily = (100 * loss) / Et0ReferenceDaily;
+
+    AccumulatedEt0Weekly = 0;
+    AccumulatedRainWeekly = 0;
+    loss = 0;
+    for (i = 0; i < 7; ++i) {
+        AccumulatedEt0Weekly += Weekly[i].et0;
+        AccumulatedRainWeekly += Weekly[i].rain;
+        loss += Weekly[i].loss;
+    }
+    if (loss < 0) loss = 0;
+    CIMISIndexWeekly = (100 * loss) / Et0ReferenceWeekly;
 
     AccumulatedEt0Monthly = 0;
+    AccumulatedRainMonthly = 0;
+    loss = 0;
     for (i = 1; i < 32; ++i) {
-        if (Et0Monthly[i] > 0)
-            AccumulatedEt0Monthly += Et0Monthly[i];
-        else
-            AccumulatedEt0Monthly += Et0Daily; // Semi-decent default.
+        AccumulatedEt0Monthly += Monthly[i].et0;
+        AccumulatedRainMonthly += Monthly[i].rain;
+        loss += Monthly[i].loss;
     }
-    CIMISIndexMonthly = (100 * AccumulatedEt0Monthly) / (31 * Et0ReferenceDaily);
+    if (loss < 0) loss = 0;
+    Et0ReferenceMonthly = LastMonthLastDay * Et0ReferenceDaily;
+    CIMISIndexMonthly = (100 * loss) / Et0ReferenceMonthly;
 
     if (CIMISError[0]) { // This clears a previous error
         houselog_trace (HOUSE_INFO, CIMISStationName,
@@ -308,9 +421,15 @@ static void housecimis_response
     char ascii[16];
     snprintf (ascii, sizeof(ascii), "%d.%02d", Et0Daily/100, Et0Daily%100);
     houselog_sensor_data (&timestamp, CIMISStationName, "et0.daily", ascii, "In");
+
     houselog_sensor_numeric (&timestamp, CIMISStationName, "index.daily", CIMISIndexDaily, "%");
     houselog_sensor_numeric (&timestamp, CIMISStationName, "index.weekly", CIMISIndexWeekly, "%");
     houselog_sensor_numeric (&timestamp, CIMISStationName, "index.monthly", CIMISIndexMonthly, "%");
+
+    houselog_sensor_numeric (&timestamp, CIMISStationName, "rain.daily", RainDaily, "%");
+    houselog_sensor_numeric (&timestamp, CIMISStationName, "rain.weekly", AccumulatedRainWeekly, "%");
+    houselog_sensor_numeric (&timestamp, CIMISStationName, "rain.monthly", AccumulatedRainMonthly, "%");
+
     houselog_sensor_flush();
 }
 
@@ -383,7 +502,7 @@ static void housecimis_background (int fd, int mode) {
     if (CIMISStation > 0) {
 
         endpoint = CIMISStationEndPoint;
-        snprintf (url, sizeof(url), "%s%s?stationNbrs=%d&startDate=%04d-%02d-%02d&endDate=%04d-%02d-%02d&isHourly=false&unitOfMeasure=E&dataItems=day-asce-eto",
+        snprintf (url, sizeof(url), "%s%s?stationNbrs=%d&startDate=%04d-%02d-%02d&endDate=%04d-%02d-%02d&isHourly=false&unitOfMeasure=E&dataItems=day-asce-eto,day-precip",
                   CIMISUrl, endpoint, CIMISStation,
                   year, month, local.tm_mday,
                   year, month, local.tm_mday);
