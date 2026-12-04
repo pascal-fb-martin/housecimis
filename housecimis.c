@@ -59,6 +59,7 @@
 #include <time.h>
 
 #include "echttp.h"
+#include "echttp_libc.h"
 #include "echttp_static.h"
 #include "echttp_json.h"
 #include "echttp_xml.h"
@@ -111,12 +112,13 @@ static int    AccumulatedRainMonthly = 0;
 static int   *RainAccumulated = 0;
 
 struct CimisHistory {
+   char date[16];
    int et0;
    int rain;
    int loss;
 };
 
-static struct CimisHistory NoHistory = {0, 0, 0};
+static struct CimisHistory NoHistory = {{0}, 0, 0, 0};
 
 static struct CimisHistory Weekly[7];
 static struct CimisHistory Monthly[32];
@@ -144,6 +146,12 @@ static const char CIMISSpatialEndPoint[] = "/SpatialWeb/GetDataBySpatialCoordina
 static const char *CIMISIndexType = "Weekly";
 static int   *CIMISIndex = &CIMISIndexWeekly;
 
+static char JsonBuffer[65537];
+static char JsonPool[65537];
+
+static int LastMonthLastDay = 31;
+static int ThisMonthLastDay = 31;
+
 static void housecimis_select_index (const char *value) {
     if (!strcasecmp ("daily", value)) {
         CIMISIndexType = "Daily";
@@ -166,23 +174,31 @@ static void housecimis_select_index (const char *value) {
     }
 }
 
-static const char *housecimis_status (const char *method, const char *uri,
-                                      const char *data, int length) {
-    static char buffer[65537];
-    static char pool[65537];
-    static char host[256];
+static ParserContext housecimis_header (ParserToken *token,
+                                        int size, int *top) {
 
-    ParserToken token[1024];
-
+    static char host[256] = {0};
     if (host[0] == 0) gethostname (host, sizeof(host));
 
-    ParserContext context = echttp_json_start (token, 1024, pool, sizeof(pool));
+    ParserContext context =
+        echttp_json_start (token, size, JsonPool, sizeof(JsonPool));
 
     int root = echttp_json_add_object (context, 0, 0);
     echttp_json_add_string (context, root, "host", host);
     echttp_json_add_string (context, root, "proxy", houseportal_server());
     echttp_json_add_integer (context, root, "timestamp", (long long)time(0));
-    int top = echttp_json_add_object (context, root, "waterindex");
+    *top = echttp_json_add_object (context, root, "waterindex");
+
+    return context;
+}
+
+static const char *housecimis_status (const char *method, const char *uri,
+                                      const char *data, int length) {
+
+    int top;
+    ParserToken token[128];
+    ParserContext context = housecimis_header (token, 128, &top);
+
     int container = echttp_json_add_object (context, top, "status");
     echttp_json_add_string (context, container, "name", CIMISStationName);
     echttp_json_add_string (context, container, "type", CIMISIndexType);
@@ -201,13 +217,52 @@ static const char *housecimis_status (const char *method, const char *uri,
            echttp_json_add_integer (context, container, "rain", (long)(*RainAccumulated));
     }
 
-    const char *error = echttp_json_export (context, buffer, sizeof(buffer));
+    const char *error =
+        echttp_json_export (context, JsonBuffer, sizeof(JsonBuffer));
     if (error) {
         echttp_error (500, error);
         return "";
     }
     echttp_content_type_json ();
-    return buffer;
+    return JsonBuffer;
+}
+
+static const char *housecimis_history (const char *method, const char *uri,
+                                       const char *data, int length) {
+
+    int top;
+    ParserToken token[1024];
+    ParserContext context = housecimis_header (token, 1024, &top);
+
+    int container = echttp_json_add_array (context, top, "history");
+    int i;
+    for (i = ThisMonthLastDay+1; i <= LastMonthLastDay; ++i) {
+        if (Monthly[i].date[0] == 0) continue;
+        int day = echttp_json_add_object (context, container, 0);
+        echttp_json_add_string (context, day, "date", Monthly[i].date);
+        echttp_json_add_integer (context, day, "et0", Monthly[i].et0);
+        if (RainPresent)
+            echttp_json_add_integer (context, day, "rain", Monthly[i].rain);
+        echttp_json_add_integer (context, day, "loss", Monthly[i].loss);
+    }
+    for (i = 1; i <= ThisMonthLastDay; ++i) {
+        if (Monthly[i].date[0] == 0) continue;
+        int day = echttp_json_add_object (context, container, 0);
+        echttp_json_add_string (context, day, "date", Monthly[i].date);
+        echttp_json_add_integer (context, day, "et0", Monthly[i].et0);
+        if (RainPresent)
+            echttp_json_add_integer (context, day, "rain", Monthly[i].rain);
+        echttp_json_add_integer (context, day, "loss", Monthly[i].loss);
+    }
+
+    const char *error =
+        echttp_json_export (context, JsonBuffer, sizeof(JsonBuffer));
+    if (error) {
+        echttp_error (500, error);
+        return "";
+    }
+    echttp_content_type_json ();
+    return JsonBuffer;
 }
 
 static const char *housecimis_refresh (const char *method, const char *uri,
@@ -333,9 +388,6 @@ static void housecimis_response
         goto bad_data;
     }
 
-    static int ThisMonthLastDay = 31;
-    static int LastMonthLastDay = 31;
-
     int loss;
     int item;
     for (item = 0; item < n; ++item) {
@@ -377,10 +429,20 @@ static void housecimis_response
 
         // Record this new data and then calculate our three indexes.
         //
+        char ascii[64];
+        snprintf (ascii, sizeof(ascii), "%d/%d/%d",
+                  1900+recordDate.tm_year,
+                  1+recordDate.tm_mon,
+                  recordDate.tm_mday);
+
+        strtcpy (Weekly[recordDate.tm_wday].date,
+                 ascii, sizeof(Weekly[0].date));
         Weekly[recordDate.tm_wday].et0 = et0;
         Weekly[recordDate.tm_wday].rain = rain;
         Weekly[recordDate.tm_wday].loss = loss;
 
+        strtcpy (Monthly[recordDate.tm_mday].date,
+                 ascii, sizeof(Monthly[0].date));
         Monthly[recordDate.tm_mday].et0 = et0;
         Monthly[recordDate.tm_mday].rain = rain;
         Monthly[recordDate.tm_mday].loss = loss;
@@ -393,7 +455,9 @@ static void housecimis_response
         }
         ThisMonthLastDay = recordDate.tm_mday;
 
-        RainDaily = rain; // Only the last value gets used.
+        // Only the last values gets used.
+        RainDaily = rain;
+        Et0Daily = et0;
     }
 
     CIMISIndexDaily = (100 * loss) / Et0ReferenceDaily;
@@ -694,6 +758,7 @@ int main (int argc, const char **argv) {
 
     echttp_route_uri ("/cimis/set", housecimis_set);
     echttp_route_uri ("/cimis/status", housecimis_status);
+    echttp_route_uri ("/cimis/history", housecimis_history);
     echttp_route_uri ("/cimis/refresh", housecimis_refresh);
     echttp_static_route ("/", "/usr/local/share/house/public");
     echttp_background (&housecimis_background);

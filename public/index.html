@@ -8,8 +8,6 @@ function indexUpdate (response) {
     document.getElementsByTagName('title')[0].innerHTML =
         response.host+' - CIMIS';
 
-    document.getElementById('portal').href = 'http://'+response.proxy+'/index.html';
-
     document.getElementById('indextype').innerHTML =
         response.waterindex.status.type;
     document.getElementById('indexname').innerHTML =
@@ -81,8 +79,8 @@ window.onload = function() {
    <nav>
    <table>
    <tr>
-   <td><a id="portal" href="/index.html">Portal</a></td>
    <td><span>CIMIS</span></td>
+   <td><a href="/cimis/history.html">History</a></td>
    </tr>
    </table> 
    </nav>
@@ -111,7 +109,7 @@ window.onload = function() {
    <td><span class="housedata" id="et0"></span></td></tr>
    <tr><td>Et0 Reference:</td>
    <td><span class="housedata" id="et0Reference"></span></td></tr>
-   <tr><td>Rain (1/100 inch):</td>
+   <tr><td>Rain:</td>
    <td><span class="housedata" id="rain"></span></td></tr>
    </table>
    </div>

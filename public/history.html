@@ -1,0 +1,167 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+<link rel=stylesheet type="text/css" href="/house.css" title="House">
+<script>
+function indexUpdate (response) {
+
+    document.getElementsByTagName('title')[0].innerHTML =
+        response.host+' - CIMIS History';
+
+    document.getElementById('indextype').innerHTML =
+        response.waterindex.status.type;
+    document.getElementById('indexname').innerHTML =
+        response.waterindex.status.name;
+
+    if (response.waterindex.status.received) {
+        var received = new Date(response.waterindex.status.received * 1000);
+        received = received.toLocaleString();
+        if (received.indexOf(" GMT") > 0)
+            received = received.substr(0, received.indexOf(" GMT"));
+        var updated = new Date(response.waterindex.status.updated * 1000);
+        updated = updated.toLocaleString();
+        if (updated.indexOf(" GMT") > 0)
+            updated = updated.substr(0, updated.indexOf(" GMT"));
+
+        document.getElementById('indexvalue').innerHTML =
+            response.waterindex.status.index+'%';
+        document.getElementById('priority').innerHTML =
+            response.waterindex.status.priority;
+        document.getElementById('received').innerHTML = received;
+        document.getElementById('updated').innerHTML = updated;
+        document.getElementById('et0').innerHTML =
+            response.waterindex.status.et0;
+        document.getElementById('et0Reference').innerHTML =
+            response.waterindex.status.et0Reference;
+        if (response.waterindex.status.rain === undefined)
+            document.getElementById('rain').innerHTML = '(not provided)';
+        else
+            document.getElementById('rain').innerHTML =
+                response.waterindex.status.rain;
+    } else {
+        setTimeout (indexInfo, 3000); // Faster update when no index available.
+    }
+    if (response.waterindex.status.error) {
+        document.getElementById('error').innerHTML =
+            response.waterindex.status.error;
+    } else if (response.waterindex.status.received) {
+        document.getElementById('error').innerHTML = 'OK';
+    } else {
+        document.getElementById('error').innerHTML = 'Not Ready';
+    }
+}
+
+function indexInfo () {
+
+    var command = new XMLHttpRequest();
+    command.open("GET", "/cimis/status");
+    command.onreadystatechange = function () {
+        if (command.readyState === 4 && command.status === 200) {
+            indexUpdate(JSON.parse(command.responseText));
+        }
+    }
+    command.send(null);
+}
+
+function historyUpdate (response) {
+
+    var tabular = document.getElementById ('history');
+    for (var i = tabular.childNodes.length - 1; i > 1; i--) {
+        tabular.removeChild(tabular.childNodes[i]);
+    }
+
+    if (response.waterindex.history) {
+        for (var i = 0; i < response.waterindex.history.length; ++i) {
+            const water = response.waterindex.history[i];
+            var outer = document.createElement("tr");
+            var inner = document.createElement("td");
+            inner.innerHTML = water.date;
+            outer.appendChild(inner);
+            inner = document.createElement("td");
+            inner.innerHTML = ''+water.et0;
+            outer.appendChild(inner);
+            inner = document.createElement("td");
+            inner.innerHTML = (water.rain === undefined)?'':''+water.rain;
+            outer.appendChild(inner);
+            inner = document.createElement("td");
+            inner.innerHTML = ''+water.loss;
+            outer.appendChild(inner);
+            tabular.appendChild(outer);
+        }
+    }
+}
+
+function historyInfo () {
+
+    var command = new XMLHttpRequest();
+    command.open("GET", "/cimis/history");
+    command.onreadystatechange = function () {
+        if (command.readyState === 4 && command.status === 200) {
+            historyUpdate(JSON.parse(command.responseText));
+        }
+    }
+    command.send(null);
+}
+
+window.onload = function() {
+   indexInfo();
+   setInterval (indexInfo, 60000);
+   historyInfo();
+   setInterval (historyInfo, 60000);
+}
+</script>
+<title></title>
+</head>
+<body>
+   <nav>
+   <table>
+   <tr>
+   <td><a href="/cimis/index.html">CIMIS</a></td>
+   <td><span>History</span></td>
+   </tr>
+   </table> 
+   </nav>
+   <main>
+   <article>
+   <table class="housepanel">
+   <tr><td>
+   <div class="housepane">
+   <table class="housestatus">
+   <tr><td colspan="2"><span class="housetitle">Watering Index</span></td></tr>
+   <tr><td>Name:</td>
+   <td><span class="housedata" id="indexname"></span></td></tr>
+   <tr><td>Status:</td>
+   <td><span class="housedata" id="error"></span></td></tr>
+   <tr><td>Type:</td>
+   <td><span class="housedata" id="indextype"></span></td></tr>
+   <tr><td>Index:</td>
+   <td><span class="housedata" id="indexvalue"></span></td></tr>
+   <tr><td>Priority:</td>
+   <td><span class="housedata" id="priority"></span></td></tr>
+   <tr><td>Index Date:</td>
+   <td><span class="housedata" id="updated"></span></td></tr>
+   <tr><td>Received:</td>
+   <td><span class="housedata" id="received"></span></td></tr>
+   <tr><td>Et0:</td>
+   <td><span class="housedata" id="et0"></span></td></tr>
+   <tr><td>Et0 Reference:</td>
+   <td><span class="housedata" id="et0Reference"></span></td></tr>
+   <tr><td>Rain:</td>
+   <td><span class="housedata" id="rain"></span></td></tr>
+   </table>
+   </div>
+   </td></tr>
+   </table> 
+   <table id="history" class="houselargeside">
+   <tr>
+      <th width="40%">DATE</th>
+      <th width="20%">ET0</th>
+      <th width="20%">RAIN</th>
+      <th width="20%">LOSS</th>
+   </tr>
+   </table>
+   </article>
+   </main>
+</body>
+</html>
+
