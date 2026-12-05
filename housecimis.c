@@ -192,12 +192,7 @@ static ParserContext housecimis_header (ParserToken *token,
     return context;
 }
 
-static const char *housecimis_status (const char *method, const char *uri,
-                                      const char *data, int length) {
-
-    int top;
-    ParserToken token[128];
-    ParserContext context = housecimis_header (token, 128, &top);
+static void housecimis_statusinfo (ParserContext context, int top) {
 
     int container = echttp_json_add_object (context, top, "status");
     echttp_json_add_string (context, container, "name", CIMISStationName);
@@ -216,6 +211,16 @@ static const char *housecimis_status (const char *method, const char *uri,
        if (RainPresent)
            echttp_json_add_integer (context, container, "rain", (long)(*RainAccumulated));
     }
+}
+
+static const char *housecimis_status (const char *method, const char *uri,
+                                      const char *data, int length) {
+
+    int top;
+    ParserToken token[128];
+    ParserContext context = housecimis_header (token, 128, &top);
+
+    housecimis_statusinfo (context, top);
 
     const char *error =
         echttp_json_export (context, JsonBuffer, sizeof(JsonBuffer));
@@ -233,6 +238,8 @@ static const char *housecimis_history (const char *method, const char *uri,
     int top;
     ParserToken token[1024];
     ParserContext context = housecimis_header (token, 1024, &top);
+
+    housecimis_statusinfo (context, top);
 
     int container = echttp_json_add_array (context, top, "history");
     int i;
@@ -275,15 +282,6 @@ static const char *housecimis_refresh (const char *method, const char *uri,
     return housecimis_status (method, uri, data, length);
 }
 
-static const char *housecimis_set (const char *method, const char *uri,
-                                   const char *data, int length) {
-    const char *value = echttp_parameter_get("index");
-    if (value) {
-        housecimis_select_index (value);
-    }
-    return housecimis_status (method, uri, data, length);
-}
-
 static int housecimis_convert (const char *input) {
     return lrint(atof(input) * 100);
 }
@@ -303,6 +301,80 @@ static int housecimis_effective (int precipitation) {
     if (precipitation > 10)
         effective += (precipitation - 10);
     return effective;
+}
+
+static void housecimis_calculate (int loss) {
+
+    CIMISIndexDaily = (100 * loss) / Et0ReferenceDaily;
+
+    AccumulatedEt0Weekly = 0;
+    AccumulatedRainWeekly = 0;
+    loss = 0;
+
+    int i;
+    for (i = 0; i < 7; ++i) {
+        AccumulatedEt0Weekly += Weekly[i].et0;
+        AccumulatedRainWeekly += Weekly[i].rain;
+        loss += Weekly[i].loss;
+    }
+    if (loss < 0) loss = 0;
+    CIMISIndexWeekly = (100 * loss) / Et0ReferenceWeekly;
+
+    AccumulatedEt0Monthly = 0;
+    AccumulatedRainMonthly = 0;
+    loss = 0;
+
+    for (i = 1; i < 32; ++i) {
+        AccumulatedEt0Monthly += Monthly[i].et0;
+        AccumulatedRainMonthly += Monthly[i].rain;
+        loss += Monthly[i].loss;
+    }
+    if (loss < 0) loss = 0;
+    Et0ReferenceMonthly = LastMonthLastDay * Et0ReferenceDaily;
+    CIMISIndexMonthly = (100 * loss) / Et0ReferenceMonthly;
+}
+
+static const char *housecimis_rain (const char *method, const char *uri,
+                                    const char *data, int length) {
+
+    const char *amount = echttp_parameter_get("amount");
+    if (!amount) {
+        echttp_error (400, "Missing amount parameter");
+        return "";
+    }
+
+    time_t raintime = time(0) - ONE_DAY;
+    struct tm local = *localtime (&raintime);
+
+    int rain = atoi (amount);
+    int effective = housecimis_effective (rain);
+
+    struct CimisHistory *day = Weekly + local.tm_wday;
+    if (rain != day->rain) {
+        day->loss = day->et0 - effective;
+        day->rain = rain;
+    }
+
+    day = Monthly + local.tm_mday;
+    if (rain != day->rain) {
+        day->loss = day->et0 - effective;
+        day->rain = rain;
+    }
+
+    RainPresent = 1; // Even if manual.
+    housecimis_calculate (day->loss);
+
+    return housecimis_history (method, uri, data, length);
+}
+
+static const char *housecimis_set (const char *method, const char *uri,
+                                   const char *data, int length) {
+
+    const char *value = echttp_parameter_get("index");
+    if (value) {
+        housecimis_select_index (value);
+    }
+    return housecimis_status (method, uri, data, length);
 }
 
 static void housecimis_response
@@ -427,7 +499,7 @@ static void housecimis_response
         int effective = housecimis_effective (rain);
         loss = et0 - effective;
 
-        // Record this new data and then calculate our three indexes.
+        // Record this new data
         //
         char ascii[64];
         snprintf (ascii, sizeof(ascii), "%d/%d/%d",
@@ -460,30 +532,7 @@ static void housecimis_response
         Et0Daily = et0;
     }
 
-    CIMISIndexDaily = (100 * loss) / Et0ReferenceDaily;
-
-    AccumulatedEt0Weekly = 0;
-    AccumulatedRainWeekly = 0;
-    loss = 0;
-    for (i = 0; i < 7; ++i) {
-        AccumulatedEt0Weekly += Weekly[i].et0;
-        AccumulatedRainWeekly += Weekly[i].rain;
-        loss += Weekly[i].loss;
-    }
-    if (loss < 0) loss = 0;
-    CIMISIndexWeekly = (100 * loss) / Et0ReferenceWeekly;
-
-    AccumulatedEt0Monthly = 0;
-    AccumulatedRainMonthly = 0;
-    loss = 0;
-    for (i = 1; i < 32; ++i) {
-        AccumulatedEt0Monthly += Monthly[i].et0;
-        AccumulatedRainMonthly += Monthly[i].rain;
-        loss += Monthly[i].loss;
-    }
-    if (loss < 0) loss = 0;
-    Et0ReferenceMonthly = LastMonthLastDay * Et0ReferenceDaily;
-    CIMISIndexMonthly = (100 * loss) / Et0ReferenceMonthly;
+    housecimis_calculate (loss); // Calculate our three indexes.
 
     if (CIMISError[0]) { // This clears a previous error
         houselog_trace (HOUSE_INFO, CIMISStationName,
@@ -760,6 +809,7 @@ int main (int argc, const char **argv) {
     echttp_route_uri ("/cimis/status", housecimis_status);
     echttp_route_uri ("/cimis/history", housecimis_history);
     echttp_route_uri ("/cimis/refresh", housecimis_refresh);
+    echttp_route_uri ("/cimis/rain", housecimis_rain);
     echttp_static_route ("/", "/usr/local/share/house/public");
     echttp_background (&housecimis_background);
     echttp_loop();

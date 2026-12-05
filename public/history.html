@@ -39,7 +39,7 @@ function indexUpdate (response) {
             document.getElementById('rain').innerHTML =
                 response.waterindex.status.rain;
     } else {
-        setTimeout (indexInfo, 3000); // Faster update when no index available.
+        setTimeout (historyInfo, 3000); // Faster when no index available.
     }
     if (response.waterindex.status.error) {
         document.getElementById('error').innerHTML =
@@ -49,18 +49,6 @@ function indexUpdate (response) {
     } else {
         document.getElementById('error').innerHTML = 'Not Ready';
     }
-}
-
-function indexInfo () {
-
-    var command = new XMLHttpRequest();
-    command.open("GET", "/cimis/status");
-    command.onreadystatechange = function () {
-        if (command.readyState === 4 && command.status === 200) {
-            indexUpdate(JSON.parse(command.responseText));
-        }
-    }
-    command.send(null);
 }
 
 function historyUpdate (response) {
@@ -91,21 +79,30 @@ function historyUpdate (response) {
     }
 }
 
-function historyInfo () {
+function requestRefresh (url) {
 
     var command = new XMLHttpRequest();
-    command.open("GET", "/cimis/history");
+    command.open("GET", url);
     command.onreadystatechange = function () {
         if (command.readyState === 4 && command.status === 200) {
-            historyUpdate(JSON.parse(command.responseText));
+            const response = JSON.parse(command.responseText);
+            historyUpdate(response);
+            indexUpdate(response);
         }
     }
     command.send(null);
 }
 
+function historyInfo () {
+    requestRefresh ("/cimis/history");
+}
+
+function rain () {
+    const amount = document.getElementById ('rainamount').value;
+    requestRefresh ("/cimis/rain?amount="+amount);
+}
+
 window.onload = function() {
-   indexInfo();
-   setInterval (indexInfo, 60000);
    historyInfo();
    setInterval (historyInfo, 60000);
 }
@@ -119,7 +116,7 @@ window.onload = function() {
    <td><a href="/cimis/index.html">CIMIS</a></td>
    <td><span>History</span></td>
    </tr>
-   </table> 
+   </table>
    </nav>
    <main>
    <article>
@@ -151,7 +148,19 @@ window.onload = function() {
    </table>
    </div>
    </td></tr>
-   </table> 
+   <tr><td>
+   <div class="housetitle">
+     <br>
+     <table width="100%">
+     <tr>
+     <td>Yesterday's rain amount:</td>
+     <td><input type="text" size="6" id="rainamount" placeholder="1/100 Inch"></td>
+     <td><button onclick="rain()">Apply</td>
+     </tr>
+     </table>
+   </div>
+   </td></tr>
+   </table>
    <table id="history" class="houselargeside">
    <tr>
       <th width="40%">DATE</th>
