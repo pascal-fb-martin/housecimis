@@ -74,18 +74,11 @@ static int Debug = 0;
 
 #define DEBUG if (Debug) printf
 
-struct GeoLocation {
-   double latitude;
-   double longitude;
-   int    valid;
-};
-
 // Configuration items (from command line only, small or confidential data)..
 //
 static const char *CIMISAppKey;
 static char   CIMISStationName[127];
 static int    CIMISStation = 0;
-static struct GeoLocation CIMISLocation = {0.0, 0.0, 0};
 static int    Et0ReferenceDaily = 21; // Max daily value at Long Beach, CA in August 2024.
 
 static int    Et0ReferenceWeekly = 0;
@@ -520,7 +513,7 @@ static void housecimis_response
         Monthly[recordDate.tm_mday].loss = loss;
 
         // Some months have less than 31 days: when a new month starts,
-        // reset whatever days might be missing for the upcoming month.
+        // reset whatever days might be missing for the past month.
         if (recordDate.tm_mday < ThisMonthLastDay) {
             for (i = 31; i > ThisMonthLastDay; --i) Monthly[i] = NoHistory;
             LastMonthLastDay = ThisMonthLastDay;
@@ -600,6 +593,7 @@ static void housecimis_background (int fd, int mode) {
         // Use an incremental backoff method for retry.
         int acceleration = TodayRequestCount / 4;
         int delay = 300 * TodayRequestCount * (1 + acceleration);
+        if (delay > ONE_DAY) delay = ONE_DAY;
         if (now < CIMISQueried + delay) return; // Do not retry too often.
     }
 
@@ -651,6 +645,7 @@ static void housecimis_background (int fd, int mode) {
     int firstyear = 1900 + first.tm_year;
     int firstmonth = 1 + first.tm_mon;
 
+    static int HadLocation = 0;
     char url[1024];
     const char *endpoint = "(none)";
     if (CIMISStation > 0) {
@@ -658,15 +653,6 @@ static void housecimis_background (int fd, int mode) {
         endpoint = CIMISStationEndPoint;
         snprintf (url, sizeof(url), "%s%s?stationNbrs=%d&startDate=%04d-%02d-%02d&endDate=%04d-%02d-%02d&isHourly=false&unitOfMeasure=E&dataItems=day-asce-eto,day-precip",
                   CIMISUrl, endpoint, CIMISStation,
-                  firstyear, firstmonth, first.tm_mday,
-                  year, month, last.tm_mday);
-
-    } else if (CIMISLocation.valid) {
-
-        endpoint = CIMISSpatialEndPoint;
-        snprintf (url, sizeof(url), "%s%s?coordinates=lat=%1.4f,lng=%1.4f&startDate=%04d-%02d-%02d&endDate=%04d-%02d-%02d&isHourly=false&unitOfMeasure=E&dataItems=day-asce-eto",
-                  CIMISUrl, endpoint,
-                  CIMISLocation.latitude, CIMISLocation.longitude,
                   firstyear, firstmonth, first.tm_mday,
                   year, month, last.tm_mday);
 
@@ -679,8 +665,15 @@ static void housecimis_background (int fd, int mode) {
                   firstyear, firstmonth, first.tm_mday,
                   year, month, last.tm_mday);
 
+        HadLocation = 1;
+
     } else {
-       return; // No location known yet, wait for one before asking.
+       if (HadLocation) {
+           snprintf (CIMISError, sizeof(CIMISError), "Lost location");
+           houselog_trace (HOUSE_FAILURE, CIMISStationName, "%s", CIMISError);
+           HadLocation = 0;
+       }
+       return; // No location known, wait for one before asking.
     }
 
     CIMISQueried = now; // Even if the connection fails: delay next attempts
@@ -700,7 +693,7 @@ static void housecimis_background (int fd, int mode) {
 
     echttp_submit (0, 0, housecimis_response, (void *)endpoint);
     houselog_trace (HOUSE_INFO, CIMISStationName,
-                    "HTTP REQUEST ISSUED TO %s%s", CIMISUrl, endpoint);
+                    "HTTP REQUEST ISSUED TO %s", url);
 }
 
 int main (int argc, const char **argv) {
@@ -740,25 +733,8 @@ int main (int argc, const char **argv) {
 
         } else if (echttp_option_match ("-location=", argv[i], &value)) {
 
-            const char *sep = strchr (value, ',');
-            if (sep) {
-                CIMISLocation.latitude = atof (value);
-                CIMISLocation.longitude = atof (sep+1);
-                CIMISLocation.valid = 1;
-
-                sep = strchr (value, ':');
-                if (sep)
-                    snprintf (CIMISStationName, sizeof(CIMISStationName), sep+1);
-                else
-                    snprintf (CIMISStationName, sizeof(CIMISStationName),
-                              "cimis.%1.4f,%1.4f",
-                              CIMISLocation.latitude, CIMISLocation.longitude);
-
-            } else {
-                houselocation_enable (1);
-                snprintf (CIMISStationName, sizeof(CIMISStationName), value);
-            }
-
+            houselocation_enable (1);
+            snprintf (CIMISStationName, sizeof(CIMISStationName), value);
             CIMISAvailability = 5; // Spatial eto available only after 5 AM.
 
         } else if (echttp_option_match ("-reference=", argv[i], &value)) {
