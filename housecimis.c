@@ -88,7 +88,8 @@ static int   *Et0Reference = 0;
 
 // Data from CIMIS
 //
-#define ONE_DAY 86400
+#define ONE_HOUR 3600
+#define ONE_DAY  (24*ONE_HOUR)
 #define CIMIS_SHELFLIFE (5 * ONE_DAY) // Keep the data up to 5 days.
 
 static int    Et0Daily = 0;
@@ -535,7 +536,7 @@ static void housecimis_response
 
     time_t now = time(0);
     struct tm local = *localtime (&now);
-    CIMISUpdate = now - (local.tm_hour * 3600)
+    CIMISUpdate = now - (local.tm_hour * ONE_HOUR)
                       - (local.tm_min * 60)
                       - local.tm_sec; // Beginning of day.
     CIMISReceived = now;
@@ -591,16 +592,26 @@ static void housecimis_background (int fd, int mode) {
         // Note that CIMISQueried is only reset on success:
         // the conditions below are used in case of a repeated error.
         // Use an incremental backoff method for retry.
-        int acceleration = TodayRequestCount / 4;
-        int delay = 300 * TodayRequestCount * (1 + acceleration);
-        if (delay > ONE_DAY) delay = ONE_DAY;
-        if (now < CIMISQueried + delay) return; // Do not retry too often.
+        //
+        // The increments are cumulative: each increment is relatif
+        // to the previous attempt. So the second attempt is 300 seconds
+        // after the first, the third attempt is 300 + 600 = 900 seconds
+        // after the first, etc. It goes up quite fast: the fifth attempt
+        // is 1 hour 15 minutes after the first and the delay itself would
+        // be over an hour thereafter. This logic must remain within a day,
+        // because to query data on the next day is to query a new set of
+        // data (not a retry for the same set). So the delay between two
+        // attempts is limited to one hour, consistent with a maximum of
+        // 16 attempts per day.
+        int delay = 300 * TodayRequestCount;
+        if (delay > ONE_HOUR) delay = ONE_HOUR;
+        if (now < CIMISQueried + delay) return; // Do not retry yet.
     }
 
     // There is no point getting the eto more than once a day.
     // This should also protect against running a query too early.
     time_t yesterday = now - ONE_DAY;
-    if (yesterday < CIMISUpdate + (CIMISAvailability * 3600)) return;
+    if (yesterday < CIMISUpdate + (CIMISAvailability * ONE_HOUR)) return;
 
     // Ask no sooner than 1 (or 5) AM: give CIMIS enough time for computing
     // their daily average Et0.
@@ -735,7 +746,7 @@ int main (int argc, const char **argv) {
 
             houselocation_enable (1);
             snprintf (CIMISStationName, sizeof(CIMISStationName), value);
-            CIMISAvailability = 5; // Spatial eto available only after 5 AM.
+            CIMISAvailability = 6; // Spatial eto available only after 6 AM.
 
         } else if (echttp_option_match ("-reference=", argv[i], &value)) {
 
@@ -744,6 +755,12 @@ int main (int argc, const char **argv) {
         } else if (echttp_option_match ("-index=", argv[i], &value)) {
 
             housecimis_select_index (value);
+
+        } else if (echttp_option_match ("-delay=", argv[i], &value)) {
+
+            CIMISAvailability = atoi(value);
+            if (CIMISAvailability < 1) CIMISAvailability = 1;
+            else if (CIMISAvailability > 12) CIMISAvailability = 12;
 
         } else if (echttp_option_present ("-d", argv[i])) {
 
